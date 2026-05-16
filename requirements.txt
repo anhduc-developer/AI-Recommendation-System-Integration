@@ -1,4 +1,6 @@
 pypdf
+fastapi
+python-multipart
 langchain
 langgraph
 langchain-openai

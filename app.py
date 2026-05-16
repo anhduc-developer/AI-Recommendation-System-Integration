@@ -8,23 +8,32 @@ from streamlit_chat import message
 from streamlit_pills import pills
 from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
 from streamlit.delta_generator import DeltaGenerator
+from langchain_core.messages import HumanMessage
 from langchain_community.chat_message_histories import StreamlitChatMessageHistory
 from custom_callback_handler import CustomStreamlitCallbackHandler
 from agents import define_graph
+from data_loader import load_resume
 import shutil
 
 load_dotenv()
 
+def get_secret(key: str, default: str = "") -> str:
+    try:
+        return st.secrets.get(key, default)
+    except Exception:
+        return default
+
+
 # Set environment variables from Streamlit secrets or .env
-os.environ["LINKEDIN_EMAIL"] = st.secrets.get("LINKEDIN_EMAIL", "")
-os.environ["LINKEDIN_PASS"] = st.secrets.get("LINKEDIN_PASS", "")
-os.environ["LANGCHAIN_API_KEY"] = st.secrets.get("LANGCHAIN_API_KEY", "")
-os.environ["LANGCHAIN_TRACING_V2"] = os.getenv("LANGCHAIN_TRACING_V2") or st.secrets.get("LANGCHAIN_TRACING_V2", "")
-os.environ["LANGCHAIN_PROJECT"] = st.secrets.get("LANGCHAIN_PROJECT", "")
-os.environ["GROQ_API_KEY"] = st.secrets.get("GROQ_API_KEY", "")
-os.environ["SERPER_API_KEY"] = st.secrets.get("SERPER_API_KEY", "")
-os.environ["FIRECRAWL_API_KEY"] = st.secrets.get("FIRECRAWL_API_KEY", "")
-os.environ["LINKEDIN_SEARCH"] = st.secrets.get("LINKEDIN_JOB_SEARCH", "")
+os.environ["LINKEDIN_EMAIL"] = get_secret("LINKEDIN_EMAIL")
+os.environ["LINKEDIN_PASS"] = get_secret("LINKEDIN_PASS")
+os.environ["LANGCHAIN_API_KEY"] = get_secret("LANGCHAIN_API_KEY")
+os.environ["LANGCHAIN_TRACING_V2"] = os.getenv("LANGCHAIN_TRACING_V2") or get_secret("LANGCHAIN_TRACING_V2")
+os.environ["LANGCHAIN_PROJECT"] = get_secret("LANGCHAIN_PROJECT")
+os.environ["GROQ_API_KEY"] = get_secret("GROQ_API_KEY")
+os.environ["SERPER_API_KEY"] = get_secret("SERPER_API_KEY")
+os.environ["FIRECRAWL_API_KEY"] = get_secret("FIRECRAWL_API_KEY")
+os.environ["LINKEDIN_SEARCH"] = get_secret("LINKEDIN_JOB_SEARCH")
 
 # Page configuration
 st.set_page_config(layout="wide")
@@ -58,6 +67,14 @@ bytes_data = uploaded_document.read()
 filepath = os.path.join(temp_dir, "resume.pdf")
 with open(filepath, "wb") as f:
     f.write(bytes_data)
+
+try:
+    resume_text = load_resume(filepath)
+except Exception as exc:
+    resume_text = ""
+    st.sidebar.error(
+        "Không thể đọc nội dung resume. Vui lòng kiểm tra lại file PDF và thử lại."
+    )
 
 st.markdown("**Resume uploaded successfully!**")
 
@@ -169,16 +186,23 @@ def initialize_callback_handler(main_container: DeltaGenerator):
 
     return streamlit_callback_instance
 
-def execute_chat_conversation(user_input, graph):
+def execute_chat_conversation(user_input, graph, resume_text=""):
     callback_handler_instance = initialize_callback_handler(st.container())
     callback_handler = callback_handler_instance
     try:
+        messages = []
+        if resume_text:
+            messages.append(HumanMessage(content=f"Resume content:\n\n{resume_text}"))
+        messages.extend(list(message_history.messages))
+        messages.append(HumanMessage(content=user_input))
+
         output = graph.invoke(
             {
-                "messages": list(message_history.messages) + [user_input],
+                "messages": messages,
                 "user_input": user_input,
                 "config": settings,
                 "callback": callback_handler,
+                "resume_text": resume_text,
             },
             {"recursion_limit": 30},
         )
@@ -245,7 +269,7 @@ with input_section:
 
         elif user_input_query:
             # Process the query as usual if resume is uploaded
-            chat_output = execute_chat_conversation(user_input_query, flow_graph)
+            chat_output = execute_chat_conversation(user_input_query, flow_graph, resume_text)
             st.session_state["user_query_history"].append(user_input_query)
             st.session_state["response_history"].append(chat_output)
             st.session_state["last_input"] = user_input_query  # Save the latest input

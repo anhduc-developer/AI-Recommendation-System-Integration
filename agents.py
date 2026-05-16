@@ -1,11 +1,7 @@
 from typing import Any, TypedDict
-from langchain.agents import (
-    AgentExecutor,
-    create_openai_tools_agent,
-)
+from langchain.agents import create_agent as create_langchain_agent
 from langchain.chat_models import init_chat_model
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
+from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 
 from langgraph.graph import StateGraph, END
@@ -29,32 +25,23 @@ from prompts import (
 load_dotenv()
 
 
-def create_agent(llm: ChatOpenAI, tools: list, system_prompt: str):
+def create_tool_agent(llm: ChatOpenAI, tools: list, system_prompt: str):
     """
-    Creates an agent using the specified ChatOpenAI model, tools, and system prompt.
+    Creates a tool-enabled LangChain agent using the current langchain API.
 
     Args:
         llm : LLM to be used to create the agent.
-        tools (list): The list of tools to be given to the worker node.
-        system_prompt (str): The system prompt to be used in the agent.
+        tools (list): A list of tool callables or tool objects.
+        system_prompt (str): System prompt for the agent.
 
     Returns:
-        AgentExecutor: The executor for the created agent.
+        CompiledStateGraph: The compiled LangChain agent graph.
     """
-    # Each worker node will be given a name and some tools.
-    prompt = ChatPromptTemplate.from_messages(
-        [
-            (
-                "system",
-                system_prompt,
-            ),
-            MessagesPlaceholder(variable_name="messages"),
-            MessagesPlaceholder(variable_name="agent_scratchpad"),
-        ]
+    return create_langchain_agent(
+        llm,
+        tools=tools,
+        system_prompt=SystemMessage(content=system_prompt),
     )
-    agent = create_openai_tools_agent(llm, tools, prompt)
-    executor = AgentExecutor(agent=agent, tools=tools)
-    return executor
 
 
 def supervisor_node(state):
@@ -78,7 +65,7 @@ def job_search_node(state):
     Tools: Job Search Tool
     """
     llm = init_chat_model(**state["config"])
-    search_agent = create_agent(
+    search_agent = create_tool_agent(
         llm, [get_job_search_tool()], get_search_agent_prompt_template()
     )
     chat_history = state.get("messages", [])
@@ -98,8 +85,10 @@ def resume_analyzer_node(state):
     Tools: Resume Extractor
     """
     llm = init_chat_model(**state["config"])
-    analyzer_agent = create_agent(
-        llm, [ResumeExtractorTool()], get_analyzer_agent_prompt_template()
+    analyzer_agent = create_tool_agent(
+        llm,
+        [ResumeExtractorTool(state.get("resume_text", ""))],
+        get_analyzer_agent_prompt_template(),
     )
     state["callback"].write_agent_name("ResumeAnalyzer Agent 📄")
     output = analyzer_agent.invoke(
@@ -117,12 +106,12 @@ def cover_letter_generator_node(state):
     Tools: Cover Letter Generator, Cover Letter Saver
     """
     llm = init_chat_model(**state["config"])
-    generator_agent = create_agent(
+    generator_agent = create_tool_agent(
         llm,
         [
-            generate_letter_for_specific_job,
+            generate_letter_for_specific_job(state.get("resume_text", "")),
             save_cover_letter_for_specific_job,
-            ResumeExtractorTool(),
+            ResumeExtractorTool(state.get("resume_text", "")),
         ],
         get_generator_agent_prompt_template(),
     )
@@ -137,6 +126,7 @@ def cover_letter_generator_node(state):
             name="CoverLetterGenerator",
         )
     )
+    return state
 
 
 def web_research_node(state):
@@ -145,7 +135,7 @@ def web_research_node(state):
     Tools: Google Search, Web Scraper
     """
     llm = init_chat_model(**state["config"])
-    research_agent = create_agent(
+    research_agent = create_tool_agent(
         llm,
         [get_google_search_results, scrape_website],
         researcher_agent_prompt_template(),
@@ -214,3 +204,4 @@ class AgentState(TypedDict):
     next_step: str
     config: dict
     callback: Any
+    resume_text: str
